@@ -29,6 +29,13 @@ import UIKit
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {}
 
 extension CarPlaySceneDelegate {
+    /// iOS 实例化 CarPlay 场景时先走这里。能打出来说明场景确实在起，
+    /// 打不出来就是系统没给场景（权限/声明没被认），一眼分开。
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        CarPlayDiagnostics.log("CarPlay scene willConnect (role=\(session.role.rawValue))")
+    }
+
     func templateApplicationScene(
         _ scene: CPTemplateApplicationScene,
         didConnect interfaceController: CPInterfaceController
@@ -44,5 +51,6 @@ extension CarPlaySceneDelegate {
         didDisconnect interfaceController: CPInterfaceController
     ) {
         CarPlayConnector.shared.didDisconnect()
+        CarPlayDiagnostics.log("CarPlay scene didDisconnect callback")
     }
 }

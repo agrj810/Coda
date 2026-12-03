@@ -22,6 +22,9 @@ concurrency:
 jobs:
   ipa:
     name: carplay-ipa
+    env:
+      # 同一个 0.1.4 会出多份侧载包（权限/兜底每轮都在调），用构建号区分。
+      CODA_BUILD_NUMBER: 2
     runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
@@ -35,7 +38,20 @@ jobs:
           xcodebuild -version
 
       - name: Enable CarPlay capability
-        run: Scripts/configure-ios.sh --carplay
+        run: |
+          Scripts/configure-ios.sh --carplay
+          # 侧载包没有 Apple 描述文件，钥匙串要靠自己签进去的 entitlements：
+          # 少了 application-identifier / keychain-access-groups，SecItemAdd 会回
+          # -34018，Coda 的账号凭证就存不下（真机已复现「账号凭证保存失败」）。
+          ENT="$GITHUB_WORKSPACE/Sources/iOS&iPadOS/Config/Generated/CodaIOS-CarPlay.entitlements"
+          /usr/libexec/PlistBuddy \
+            -c "Add :application-identifier string TROLL00000.wow.caicai.coda" \
+            -c "Add :com.apple.developer.team-identifier string TROLL00000" \
+            -c "Add :keychain-access-groups array" \
+            -c "Add :keychain-access-groups:0 string TROLL00000.wow.caicai.coda" \
+            "$ENT"
+          echo "--- entitlements to sign ---"
+          cat "$ENT"
 
       - name: Build unsigned app (CarPlay overlay)
         run: |
@@ -43,6 +59,7 @@ jobs:
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/ios-dd" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CURRENT_PROJECT_VERSION=$CODA_BUILD_NUMBER \
             build
 
       - name: Verify CarPlay declarations landed
@@ -71,17 +88,19 @@ jobs:
           echo "--- signed entitlements ---"
           codesign -d --entitlements :- "$APP" | tee "$RUNNER_TEMP/entitlements-check.txt"
           grep -q "com.apple.developer.carplay-audio" "$RUNNER_TEMP/entitlements-check.txt"
+          grep -q "keychain-access-groups" "$RUNNER_TEMP/entitlements-check.txt"
+          grep -q "application-identifier" "$RUNNER_TEMP/entitlements-check.txt"
 
       - name: Package unsigned IPA
         run: |
           APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
           VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
+          BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")"
           mkdir -p "$RUNNER_TEMP/payload/Payload"
           cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
-          (cd "$RUNNER_TEMP/payload" && zip -qry "$RUNNER_TEMP/Coda-CarPlay-unsigned-$VERSION.ipa" Payload)
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          ls -lh "$RUNNER_TEMP/Coda-CarPlay-unsigned-$VERSION.ipa"
-          shasum -a 256 "$RUNNER_TEMP/Coda-CarPlay-unsigned-$VERSION.ipa"
+          (cd "$RUNNER_TEMP/payload" && zip -qry "$RUNNER_TEMP/Coda-CarPlay-unsigned-$VERSION-b$BUILD.ipa" Payload)
+          ls -lh "$RUNNER_TEMP/Coda-CarPlay-unsigned-$VERSION-b$BUILD.ipa"
+          shasum -a 256 "$RUNNER_TEMP/Coda-CarPlay-unsigned-$VERSION-b$BUILD.ipa"
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4

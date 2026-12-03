@@ -44,6 +44,7 @@ public final class CarPlayConnector: NSObject {
 
     /// Called when the CarPlay scene connects. Builds the root template and kicks off data loading.
     public func didConnect(interfaceController: CPInterfaceController, window: CPWindow) {
+        CarPlayDiagnostics.log("didConnect fired (CarPlay scene connected)")
         self.interfaceController = interfaceController
         content = CarPlayContentStore()
         cancellables.removeAll()
@@ -162,7 +163,9 @@ public final class CarPlayConnector: NSObject {
         // Build and install the root template.
         let root = makeRootTemplate()
         tabBar = root
+        CarPlayDiagnostics.log("root template built: \(root.templates.count) tabs, installing")
         interfaceController.setRootTemplate(root, animated: true, completion: nil)
+        CarPlayDiagnostics.log("setRootTemplate called")
         updateLibraryTab()
         updateFMTab()
 
@@ -172,6 +175,7 @@ public final class CarPlayConnector: NSObject {
 
     /// Called when the CarPlay scene disconnects. Clears template references but doesn't stop playback.
     public func didDisconnect() {
+        CarPlayDiagnostics.log("didDisconnect (CarPlay scene disconnected)")
         CPNowPlayingTemplate.shared.remove(self)
         cancellables.removeAll()
         loadGeneration += 1
