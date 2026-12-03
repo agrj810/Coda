@@ -1,0 +1,90 @@
+name: build-ipa-carplay
+
+# 为 TrollStore 侧载出一份「带 CarPlay 音频权限」的未签名 IPA。
+#
+# 上游默认不打开 CarPlay：com.apple.developer.carplay-audio 是 Apple 单独
+# 审批的受限权限，正规签名会失败。这里不改任何源码，只在构建时跑
+# Scripts/configure-ios.sh --carplay 生成 Info.plist / entitlements 覆盖文件，
+# 再用 ad-hoc（-）签名把这份 entitlements 签进包里——TrollStore 安装时会保留
+# 已有 entitlements，这样车机 CarPlay 里才有可能列出 Coda。
+#
+# 只构建、不发布；产物作为 artifact 下载后自己用 TrollStore 装。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: build-ipa-carplay
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    name: carplay-ipa
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          LATEST="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          echo "Using $LATEST"
+          sudo xcode-select -s "$LATEST/Contents/Developer"
+          xcodebuild -version
+
+      - name: Enable CarPlay capability
+        run: Scripts/configure-ios.sh --carplay
+
+      - name: Build unsigned app (CarPlay overlay)
+        run: |
+          xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Verify CarPlay declarations landed
+        run: |
+          APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
+          PLIST="$APP/Info.plist"
+          echo "--- UISupportsCarPlay ---"
+          /usr/libexec/PlistBuddy -c "Print :UISupportsCarPlay" "$PLIST"
+          echo "--- CarPlay scene ---"
+          /usr/libexec/PlistBuddy -c "Print :UIApplicationSceneManifest:UISceneConfigurations" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneDelegateClassName" "$PLIST"
+
+      - name: Ad-hoc sign with CarPlay entitlement
+        run: |
+          APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
+          ENT="$GITHUB_WORKSPACE/Sources/iOS&iPadOS/Config/Generated/CodaIOS-CarPlay.entitlements"
+          echo "--- entitlements file ---"
+          cat "$ENT"
+          # 先签内嵌的 framework / dylib，再签主包，避免 --deep 顺序问题
+          find "$APP" -maxdepth 4 \( -name "*.framework" -o -name "*.dylib" \) -print0 \
+            | while IFS= read -r -d '' item; do
+                codesign --force --sign - "$item"
+              done
+          codesign --force --sign - --entitlements "$ENT" "$APP"
+          codesign --verify --deep --strict "$APP"
+          echo "--- signed entitlements ---"
+          codesign -d --entitlements :- "$APP" | tee "$RUNNER_TEMP/entitlements-check.txt"
+          grep -q "com.apple.developer.carplay-audio" "$RUNNER_TEMP/entitlements-check.txt"
+
+      - name: Package unsigned IPA
+        run: |
+          APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
+          mkdir -p "$RUNNER_TEMP/payload/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
+          (cd "$RUNNER_TEMP/payload" && zip -qry "$RUNNER_TEMP/Coda-CarPlay-unsigned-$VERSION.ipa" Payload)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          ls -lh "$RUNNER_TEMP/Coda-CarPlay-unsigned-$VERSION.ipa"
+          shasum -a 256 "$RUNNER_TEMP/Coda-CarPlay-unsigned-$VERSION.ipa"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Coda-CarPlay-unsigned
+          path: ${{ runner.temp }}/Coda-CarPlay-unsigned-*.ipa
