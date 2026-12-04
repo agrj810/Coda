@@ -24,7 +24,7 @@ jobs:
     name: carplay-ipa
     env:
       # 同一个 0.1.4 会出多份侧载包（权限/兜底每轮都在调），用构建号区分。
-      CODA_BUILD_NUMBER: 2
+      CODA_BUILD_NUMBER: 3
     runs-on: macos-15-intel
     timeout-minutes: 120
     steps:

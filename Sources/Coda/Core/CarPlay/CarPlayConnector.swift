@@ -116,11 +116,24 @@ public final class CarPlayConnector: NSObject {
             }
             .store(in: &cancellables)
 
+        // Playback start → present the Now Playing screen ourselves. CarPlay is supposed to
+        // auto-present `CPNowPlayingTemplate` as soon as an audio app plays, but that auto-present
+        // doesn't fire on every head unit (Geely Xingyuan via CabinPlay: tabs and lists work, the
+        // single-track screen never appears). dropFirst so connecting mid-playback still lands on
+        // the tabs instead of jumping straight into Now Playing.
+        PlayerService.shared.$isPlaying
+            .dropFirst()
+            .removeDuplicates()
+            .filter { $0 }
+            .sink { [weak self] _ in self?.showNowPlaying() }
+            .store(in: &cancellables)
+
         // Current track changes → sync the Now Playing "like" button's selected state.
         PlayerService.shared.$currentTrack
             .removeDuplicates(by: { $0?.id == $1?.id })
             .sink { [weak self] track in
                 guard let self else { return }
+                self.updateLibraryTab()
                 let liked = track.map { AccountStore.shared.isLiked($0.id) } ?? false
                 self.likeButton?.isSelected = liked
             }
@@ -305,6 +318,34 @@ public final class CarPlayConnector: NSObject {
     }
 
     // MARK: - Now Playing navigation
+
+    /// Pushes `CPNowPlayingTemplate` unless it is already somewhere in the template stack.
+    /// The template is a process-wide singleton, so pushing it twice throws; checking
+    /// `templates` keeps both the automatic call (playback start) and the manual row safe.
+    private func showNowPlaying() {
+        guard let interfaceController else { return }
+        let nowPlaying = CPNowPlayingTemplate.shared
+        guard !interfaceController.templates.contains(where: { $0 === nowPlaying }) else { return }
+        interfaceController.pushTemplate(nowPlaying, animated: true, completion: nil)
+        CarPlayDiagnostics.log("Now Playing template pushed")
+    }
+
+    /// First row of the Library tab: a manual way back to the single-track screen for head
+    /// units that never show the system Now Playing button (and after the driver pops it away).
+    private func makeNowPlayingRow() -> CPListItem {
+        let track = PlayerService.shared.currentTrack
+        let detail = track.map { track -> String in
+            let artist = track.artists.first?.name ?? ""
+            return artist.isEmpty ? track.name : "\(track.name) - \(artist)"
+        } ?? String(localized: "暂无播放")
+        let item = CPListItem(text: "正在播放", detailText: detail)
+        item.setImage(UIImage(systemName: "play.circle.fill"))
+        item.handler = { [weak self] _, completion in
+            self?.showNowPlaying()
+            completion()
+        }
+        return item
+    }
 
     /// Pushes the live playback queue when the driver taps the Up Next button.
     func queueSnapshot() -> CPListTemplate {
@@ -674,7 +715,13 @@ public final class CarPlayConnector: NSObject {
             onEntryTap: { [weak self] entry in self?.pushLibraryEntry(entry, liked: model.liked) },
             onPlaylistTap: { [weak self] playlist in self?.pushPlaylistDetail(playlist) }
         )
-        libraryTab.updateSections(sections)
+        // Manual entry to the single-track screen, above the user's own library sections.
+        var merged = sections
+        merged.insert(
+            CPListSection(items: [makeNowPlayingRow()], header: "播放", sectionIndexTitle: nil),
+            at: 0
+        )
+        libraryTab.updateSections(merged)
         libraryTab.emptyViewTitleVariants = ["暂无内容"]
     }
 
