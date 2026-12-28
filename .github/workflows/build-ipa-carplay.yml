@@ -1,6 +1,6 @@
 name: build-ipa-carplay
 
-# 为 TrollStore 侧载出一份「带 CarPlay 音频权限」的未签名 IPA。
+# 为 TrollStore 侧载出一份「带 CarPlay 音频权限」的未签名 IPA（retry-2）。
 #
 # 构建时直接下载上游最新 v0.1.7 源码，再跑 Scripts/configure-ios.sh --carplay
 # 生成 Info.plist / entitlements 覆盖文件，并用 ad-hoc 签名把 entitlements 签进包里。
