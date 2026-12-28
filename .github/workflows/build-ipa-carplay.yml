@@ -2,48 +2,59 @@ name: build-ipa-carplay
 
 # 为 TrollStore 侧载出一份「带 CarPlay 音频权限」的未签名 IPA。
 #
-# 上游默认不打开 CarPlay：com.apple.developer.carplay-audio 是 Apple 单独
-# 审批的受限权限，正规签名会失败。这里不改任何源码，只在构建时跑
-# Scripts/configure-ios.sh --carplay 生成 Info.plist / entitlements 覆盖文件，
-# 再用 ad-hoc（-）签名把这份 entitlements 签进包里——TrollStore 安装时会保留
-# 已有 entitlements，这样车机 CarPlay 里才有可能列出 Coda。
-#
-# 只构建、不发布；产物作为 artifact 下载后自己用 TrollStore 装。
+# 构建时直接下载上游最新 v0.1.7 源码，再跑 Scripts/configure-ios.sh --carplay
+# 生成 Info.plist / entitlements 覆盖文件，并用 ad-hoc 签名把 entitlements 签进包里。
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths:
+      - '.github/workflows/build-ipa-carplay.yml'
 
 concurrency:
   group: build-ipa-carplay
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
+env:
+  UPSTREAM_TAG: v0.1.7
+  CODA_BUILD_NUMBER: 4
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+
 jobs:
   ipa:
     name: carplay-ipa
-    env:
-      # 同一个 0.1.4 会出多份侧载包（权限/兜底每轮都在调），用构建号区分。
-      CODA_BUILD_NUMBER: 3
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout harness
+        uses: actions/checkout@v4
 
-      - name: Select latest Xcode
+      - name: Check pinned Xcode
         run: |
-          LATEST="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
-          echo "Using $LATEST"
-          sudo xcode-select -s "$LATEST/Contents/Developer"
+          [ -d "$DEVELOPER_DIR" ] || { echo "Pinned Xcode not found: $DEVELOPER_DIR" >&2; exit 1; }
           xcodebuild -version
 
+      - name: Fetch upstream Coda ${{ env.UPSTREAM_TAG }}
+        run: |
+          curl -fsSL --retry 5 --retry-delay 5 \
+            "https://github.com/Wow-CaiCai/Coda/archive/refs/tags/${UPSTREAM_TAG}.tar.gz" \
+            -o "$RUNNER_TEMP/coda.tar.gz"
+          mkdir -p "$RUNNER_TEMP/coda-src"
+          tar -xzf "$RUNNER_TEMP/coda.tar.gz" -C "$RUNNER_TEMP/coda-src" --strip-components=1
+          ls "$RUNNER_TEMP/coda-src" | head -30
+
       - name: Enable CarPlay capability
+        working-directory: ${{ runner.temp }}/coda-src
         run: |
           Scripts/configure-ios.sh --carplay
           # 侧载包没有 Apple 描述文件，钥匙串要靠自己签进去的 entitlements：
           # 少了 application-identifier / keychain-access-groups，SecItemAdd 会回
-          # -34018，Coda 的账号凭证就存不下（真机已复现「账号凭证保存失败」）。
-          ENT="$GITHUB_WORKSPACE/Sources/iOS&iPadOS/Config/Generated/CodaIOS-CarPlay.entitlements"
+          # -34018，账号凭证就存不下。
+          ENT="$RUNNER_TEMP/coda-src/Sources/iOS&iPadOS/Config/Generated/CodaIOS-CarPlay.entitlements"
           /usr/libexec/PlistBuddy \
             -c "Add :application-identifier string TROLL00000.wow.caicai.coda" \
             -c "Add :com.apple.developer.team-identifier string TROLL00000" \
@@ -54,6 +65,7 @@ jobs:
           cat "$ENT"
 
       - name: Build unsigned app (CarPlay overlay)
+        working-directory: ${{ runner.temp }}/coda-src
         run: |
           xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS \
             -configuration Release -destination 'generic/platform=iOS' \
@@ -66,6 +78,9 @@ jobs:
         run: |
           APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
           PLIST="$APP/Info.plist"
+          echo "--- version ---"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST"
           echo "--- UISupportsCarPlay ---"
           /usr/libexec/PlistBuddy -c "Print :UISupportsCarPlay" "$PLIST"
           echo "--- CarPlay scene ---"
@@ -75,7 +90,7 @@ jobs:
       - name: Ad-hoc sign with CarPlay entitlement
         run: |
           APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
-          ENT="$GITHUB_WORKSPACE/Sources/iOS&iPadOS/Config/Generated/CodaIOS-CarPlay.entitlements"
+          ENT="$RUNNER_TEMP/coda-src/Sources/iOS&iPadOS/Config/Generated/CodaIOS-CarPlay.entitlements"
           echo "--- entitlements file ---"
           cat "$ENT"
           # 先签内嵌的 framework / dylib，再签主包，避免 --deep 顺序问题
@@ -91,19 +106,31 @@ jobs:
           grep -q "keychain-access-groups" "$RUNNER_TEMP/entitlements-check.txt"
           grep -q "application-identifier" "$RUNNER_TEMP/entitlements-check.txt"
 
-      - name: Package unsigned IPA
+      - name: Package IPA
         run: |
           APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
           VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")"
           BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")"
           mkdir -p "$RUNNER_TEMP/payload/Payload"
           cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
-          (cd "$RUNNER_TEMP/payload" && zip -qry "$RUNNER_TEMP/Coda-CarPlay-unsigned-$VERSION-b$BUILD.ipa" Payload)
-          ls -lh "$RUNNER_TEMP/Coda-CarPlay-unsigned-$VERSION-b$BUILD.ipa"
-          shasum -a 256 "$RUNNER_TEMP/Coda-CarPlay-unsigned-$VERSION-b$BUILD.ipa"
+          (cd "$RUNNER_TEMP/payload" && zip -qry "$RUNNER_TEMP/Coda-CarPlay-$VERSION-b$BUILD.ipa" Payload)
+          ls -lh "$RUNNER_TEMP/Coda-CarPlay-$VERSION-b$BUILD.ipa"
+          shasum -a 256 "$RUNNER_TEMP/Coda-CarPlay-$VERSION-b$BUILD.ipa" | tee "$RUNNER_TEMP/ipa-sha256.txt"
 
-      - name: Upload IPA
+      - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Coda-CarPlay-unsigned
-          path: ${{ runner.temp }}/Coda-CarPlay-unsigned-*.ipa
+          name: Coda-CarPlay-${{ env.UPSTREAM_TAG }}-b${{ env.CODA_BUILD_NUMBER }}
+          path: ${{ runner.temp }}/Coda-CarPlay-*.ipa
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="carplay-${UPSTREAM_TAG}-b${CODA_BUILD_NUMBER}"
+          IPA=$(ls "$RUNNER_TEMP"/Coda-CarPlay-*.ipa | head -1)
+          SHA=$(cat "$RUNNER_TEMP/ipa-sha256.txt" | awk '{print $1}')
+          gh release delete "$TAG" --yes >/dev/null 2>&1 || true
+          gh release create "$TAG" "$IPA" \
+            --title "Coda ${UPSTREAM_TAG} CarPlay build #${CODA_BUILD_NUMBER}" \
+            --notes "由 agrj810/Coda CI 基于上游 Wow-CaiCai/Coda ${UPSTREAM_TAG} 构建的 CarPlay 侧载 IPA（ad-hoc 签名，已注入 CarPlay 与钥匙串权限，TrollStore 安装）。SHA256: ${SHA}"
