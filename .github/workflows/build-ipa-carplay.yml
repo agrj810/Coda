@@ -12,10 +12,6 @@ on:
     paths:
       - '.github/workflows/build-ipa-carplay.yml'
 
-concurrency:
-  group: build-ipa-carplay
-  cancel-in-progress: true
-
 permissions:
   contents: write
 
@@ -129,7 +125,7 @@ jobs:
         run: |
           TAG="carplay-${UPSTREAM_TAG}-b${CODA_BUILD_NUMBER}"
           IPA=$(ls "$RUNNER_TEMP"/Coda-CarPlay-*.ipa | head -1)
-          SHA=$(cat "$RUNNER_TEMP/ipa-sha256.txt" | awk '{print $1}')
+          SHA=$(awk '{print $1}' "$RUNNER_TEMP/ipa-sha256.txt")
           gh release delete "$TAG" --yes >/dev/null 2>&1 || true
           gh release create "$TAG" "$IPA" \
             --title "Coda ${UPSTREAM_TAG} CarPlay build #${CODA_BUILD_NUMBER}" \
