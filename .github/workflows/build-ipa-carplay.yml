@@ -18,20 +18,21 @@ permissions:
 env:
   UPSTREAM_TAG: v0.1.7
   CODA_BUILD_NUMBER: 4
-  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
 
 jobs:
   ipa:
     name: carplay-ipa
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - name: Checkout harness
         uses: actions/checkout@v4
 
-      - name: Check pinned Xcode
+      - name: Select latest Xcode
         run: |
-          [ -d "$DEVELOPER_DIR" ] || { echo "Pinned Xcode not found: $DEVELOPER_DIR" >&2; exit 1; }
+          LATEST="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          echo "Using $LATEST"
+          sudo xcode-select -s "$LATEST/Contents/Developer"
           xcodebuild -version
 
       - name: Fetch upstream Coda ${{ env.UPSTREAM_TAG }}
